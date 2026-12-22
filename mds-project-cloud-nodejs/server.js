@@ -1,143 +1,80 @@
-// Importer les packages nécessaires
-require('dotenv').config()
+require('dotenv').config();
 const express = require('express');
 const AWS = require('aws-sdk');
-const multer  = require('multer');
-const fs = require('fs');
-const upload = multer({ dest: 'uploads/' });
-const cors = require('cors'); // Importer le module CORS
+const multer = require('multer');
+const cors = require('cors');
 
-// Initialiser l'application Express
-const app = express();
-const port = 5000;
+const { ACCESS_KEY, SECRET_ACCESS_KEY, REGION, AWS_BUCKET_NAME: Bucket } = process.env;
+if (!ACCESS_KEY || !SECRET_ACCESS_KEY || !REGION || !Bucket) {
+  throw new Error('Configuration S3 incomplète. Consultez .env.example.');
+}
 
-app.use(cors());
-
-// Configure AWS avec votre accessKey, secretAccessKey et région
-const { ACCESS_KEY, SECRET_ACCESS_KEY, REGION } = process.env;
-
-AWS.config.update({
+const s3 = new AWS.S3({
   accessKeyId: ACCESS_KEY,
   secretAccessKey: SECRET_ACCESS_KEY,
   region: REGION
 });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 }
+});
+const app = express();
+const origins = ['http://localhost:5173', 'http://127.0.0.1:5173'];
 
-const s3 = new AWS.S3();
+// Démonstration locale sans authentification. Ne pas exposer sur Internet.
+app.use((req, res, next) => {
+  if (!['localhost', '127.0.0.1'].includes(req.hostname)) return res.sendStatus(403);
+  if (req.headers.origin && !origins.includes(req.headers.origin)) return res.sendStatus(403);
+  next();
+});
+app.use(cors({ origin: origins }));
 
-// Route par défaut
-app.get('/', (req, res) => {
-  res.send('Hello ca marche bien')
-})
+function validName(name) {
+  return typeof name === 'string' && name.trim() && name.length <= 255 &&
+    name !== '.' && name !== '..' && !/[/\\\x00-\x1f\x7f]/.test(name);
+}
 
-// Route pour lister les éléments du bucket
-app.get('/list', async (req, res) => {
-  const params = {
-    Bucket: 'ezytech-mds',
-  };
+app.get('/', (_req, res) => res.send('API S3 locale'));
 
-  s3.listObjectsV2(params, (err, data) => {
-    if (err) {
-      console.log(err, err.stack);
-      res.status(500).send("Une erreur s'est produite lors de la récupération de la liste des objets du bucket");
-    } else {
-      const objects = data.Contents.map((obj) => {
-        return {
-          Key: obj.Key,
-          Size: obj.Size,
-          LastModified: obj.LastModified,
-          ETag: obj.ETag,
-          StorageClass: obj.StorageClass,
-          Owner: obj.Owner,
-        };
-      });
-      res.send(objects);
-    }
+app.get('/list', (_req, res, next) => {
+  s3.listObjectsV2({ Bucket }, (error, data) => {
+    if (error) return next(error);
+    res.json(data.Contents.map(({ Key, Size, LastModified, ETag, StorageClass }) =>
+      ({ Key, Size, LastModified, ETag, StorageClass })));
   });
 });
 
-// Route pour uploader un fichier au bucket
-app.post('/upload', upload.single('file'), (req, res) => {
-  const fileContent = fs.readFileSync(req.file.path);
-
-  const params = {
-    Bucket: 'ezytech-mds',
-    Key: req.file.originalname, // Utiliser le nom d'origine du fichier
-    Body: fileContent
-  };
-
-  s3.upload(params, function(err, data) {
-    if (err) {
-      throw err;
-    }
-    res.send({message: "File uploaded successfully. " + data.Location});
+app.post('/upload', upload.single('file'), (req, res, next) => {
+  if (!validName(req.file?.originalname)) return res.sendStatus(400);
+  s3.upload({ Bucket, Key: req.file.originalname, Body: req.file.buffer }, error => {
+    if (error) return next(error);
+    res.json({ message: 'Fichier envoyé.' });
   });
 });
 
-
-// // Route pour télécharger un fichier du bucket
-// app.get('/download/:filename', (req, res) => {
-//   const params = {
-//     Bucket: 'ezytech-mds',
-//     Key: req.params.filename
-//   }
-
-//   res.attachment(req.params.filename);
-//   const fileStream = s3.getObject(params).createReadStream();
-//   fileStream.pipe(res);
-// });
-
-// // Route pour supprimer un fichier du bucket
-// app.delete('/delete/:filename', (req, res) => {
-//   const params = {
-//     Bucket: 'ezytech-mds',
-//     Key: req.params.filename
-//   }
-
-//   s3.deleteObject(params, function(err, data) {
-//     if (err) console.log(err, err.stack);  
-//     else     console.log("Bien suppr je suis content");
-//   });
-// });
-
-
-
-app.get("/download/:fileName", (req, res) => {
-  const fileName = req.params.fileName;
-  const params = {
-    Bucket: process.env.AWS_BUCKET_NAME,
-    Key: fileName,
-  };
-
-  s3.getObject(params, (err, data) => {
-    if (err) {
-      console.log(err);
-      res.status(500).send(err);
-    } else {
-      res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
-      res.send(data.Body);
-    }
+app.get('/download/:fileName', (req, res, next) => {
+  const Key = req.params.fileName;
+  if (!validName(Key)) return res.sendStatus(400);
+  s3.getObject({ Bucket, Key }, (error, data) => {
+    if (error) return next(error);
+    res.attachment(Key).type('application/octet-stream').send(data.Body);
   });
 });
 
-app.delete("/delete/:fileName", (req, res) => {
-  const fileName = req.params.fileName;
-  const params = {
-    Bucket: process.env.AWS_BUCKET_NAME,
-    Key: fileName,
-  };
-
-  s3.deleteObject(params, (err, data) => {
-    if (err) {
-      console.log(err);
-      res.status(500).send(err);
-    } else {
-      res.sendStatus(200);
-    }
+app.delete('/delete/:fileName', (req, res, next) => {
+  const Key = req.params.fileName;
+  if (!validName(Key)) return res.sendStatus(400);
+  s3.deleteObject({ Bucket, Key }, error => {
+    if (error) return next(error);
+    res.sendStatus(200);
   });
 });
 
+app.use((err, _req, res, _next) => {
+  if (err instanceof multer.MulterError) {
+    return res.sendStatus(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400);
+  }
+  res.status(502).json({ message: 'Opération S3 impossible.' });
+});
 
-// Démarrer le serveur
-app.listen(port, () => {
-  console.log(`App listening at http://localhost:${port}`)
-})
+app.listen(5000, '127.0.0.1', () => console.log('API locale sur http://localhost:5000'));
