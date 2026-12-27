@@ -1,5 +1,3 @@
-
-import React from 'react';
 import UploadForm from './UploadForm';
 import FileList from './FileList';
 import './App.css'
