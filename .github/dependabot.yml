@@ -1,0 +1,25 @@
+# Group security fixes only. Enable Dependabot alerts and security updates in repository settings.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      github-actions-security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+  - package-ecosystem: npm
+    directories:
+      - /mds-project-cloud-nodejs
+      - /project-cloud
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - '*'
